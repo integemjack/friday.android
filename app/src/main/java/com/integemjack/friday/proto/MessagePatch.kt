@@ -15,6 +15,7 @@ import kotlinx.serialization.json.putJsonObject
  * message.patch 的应用（REMOTE.md §5「增量消息」，v2.3 起）。
  * 与 Qt MessagePatch.cpp / 桌面版 MessagePatcher.ts 逐行对齐：
  * 一层块的补丁 = ids（这层完整顺序）+ set（整块换掉）+ tools（工具块分开比，递归 transcript）。
+ * EDITH 的网关还有 append（字、思考只是往后写了：只发多出来的那截）。
  * 打不上（基线对不上、引用了不存在的块）返回 null，调用方走 message.get 拿整条。
  */
 
@@ -22,6 +23,8 @@ data class BlocksPatch(
     val ids: List<String>?,
     val set: List<MessageBlock>?,
     val tools: List<ToolPatch>?,
+    /** 块 id → 接在它后面的字 */
+    val append: List<Pair<String, String>> = emptyList(),
 ) {
     companion object {
         fun fromJson(o: JsonObject): BlocksPatch = BlocksPatch(
@@ -35,6 +38,10 @@ data class BlocksPatch(
             tools = (o["tools"] as? JsonArray)?.mapNotNull {
                 (it as? JsonObject)?.let { t -> ToolPatch.fromJson(t) }
             },
+            append = (o["append"] as? JsonArray)?.mapNotNull {
+                val more = it as? JsonObject ?: return@mapNotNull null
+                (more.str("id") ?: return@mapNotNull null) to (more.str("text") ?: return@mapNotNull null)
+            }.orEmpty(),
         )
     }
 }
@@ -61,6 +68,15 @@ fun applyBlocks(blocks: List<MessageBlock>, patch: BlocksPatch): List<MessageBlo
     val replaced = LinkedHashMap<String, MessageBlock>()
     patch.set?.forEach { b ->
         if (b.id.isNotEmpty()) replaced[b.id] = b
+    }
+
+    for ((id, more) in patch.append) {
+        val base = replaced[id] ?: index[id]?.let { blocks[it] } ?: return null
+        val said = unwrapCase(base.kind[base.case]) as? JsonPrimitive ?: return null
+        replaced[id] = MessageBlock(
+            id = id,
+            kind = buildJsonObject { put(base.case, buildJsonObject { put("_0", said.content + more) }) },
+        )
     }
 
     for (item in patch.tools ?: emptyList()) {

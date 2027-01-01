@@ -135,10 +135,10 @@ class AttentionNotifierTest {
     @Test
     fun `没发出去（没连上）：写原因、按钮留着；那台已经不在等了就当答完`() {
         pending = listOf("发版" to approval("A1", "推送"))
-        answer = { Result.failure(Exception("没连上远程 Friday")) }
+        answer = { Result.failure(Exception("没连上远程机器")) }
         notifier.onAttention()
         press("批准")
-        assertEquals("没发出去：没连上远程 Friday", text(shown()!!))
+        assertEquals("没发出去：没连上远程机器", text(shown()!!))
         assertEquals(listOf("批准", "拒绝"), shown()!!.actions.map { it.title.toString() })
 
         // 别处已经答了：那台回错误，activity 里也没了

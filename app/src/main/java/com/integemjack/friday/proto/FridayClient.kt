@@ -138,6 +138,9 @@ data class FridayState(
     /** 模型菜单里能选的（关掉的服务的模型不列） */
     val usableEngines: List<EngineInfo> get() = engines.filterNot { it.disabled }
 
+    /** 这台（没连着时：上次连的那台）有哪几种任务模式；null = 它没说，都有 */
+    val teamModes: List<String>? get() = ((conn as? ConnState.Connected)?.server ?: lastServer)?.teamModes
+
     /** 连着的那台有没有这个功能（server.features） */
     fun hasFeature(name: String): Boolean = (conn as? ConnState.Connected)?.server?.features?.contains(name) == true
 }
@@ -194,6 +197,13 @@ class FridayClient(
         startEventLoop(rpc)
     }
 
+    /** 测试用：同上，再真的握手（[LiveEdithTest]：对着一个真的网关把手机要用的都走一遍） */
+    internal suspend fun greetForTest(rpc: RpcClient): ServerInfo {
+        attachRpcForTest(rpc)
+        files = FileTransfer(rpc)
+        return greet(rpc)
+    }
+
     /** state 里的数据是哪台机器的（换机器时先换成那台的快照，别把上一台的会话摆出来） */
     @Volatile
     var dataBotId: Long = 0
@@ -223,13 +233,13 @@ class FridayClient(
         val schatState = schat.state.value
         if (!schatState.online) {
             val message = when (schatState.phase) {
-                SchatService.Phase.NotLoggedIn -> "还没登录 SChat：先在设置里登录，再选一台远程 Friday"
+                SchatService.Phase.NotLoggedIn -> "还没登录 SChat：先在设置里登录，再选一台远程机器"
                 else -> "SChat 还没连上：${schatState.error ?: schatState.status.ifEmpty { "等它连上再来" }}"
             }
-            state.value = state.value.copy(conn = ConnState.Failed(message))
+            state.update { now -> now.copy(conn = ConnState.Failed(message)) }
             throw IllegalStateException(message)
         }
-        state.value = state.value.copy(conn = ConnState.Connecting("通过 SChat 呼叫 ${target.botName} …"))
+        state.update { now -> now.copy(conn = ConnState.Connecting("通过 SChat 呼叫 ${target.botName} …")) }
         try {
             val transport = WorkTransport(
                 schat = schat,
@@ -260,60 +270,64 @@ class FridayClient(
             this.files = FileTransfer(rpc)
             transport.open()
             startEventLoop(rpc)
-
-            // hello（REMOTE.md §4）
-            val helloParams = buildJsonObject {
-                put("protocol", PROTOCOL_VERSION)
-                put("client", buildJsonObject {
-                    put("name", "Friday")
-                    put("version", appVersion)
-                    put("platform", "android")
-                    put("kind", "mobile")
-                })
-                put("features", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("messagePatch"))))
-            }
-            val result = rpc.request("hello", helloParams)
-            val obj = result.jsonObject
-            val server = ServerInfo.fromJson(obj["server"]?.jsonObject ?: JsonObject(emptyMap()))
-            val snapshot = obj["state"]?.jsonObject
-            val summaries = (snapshot?.get("summaries") as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
-                (it as? JsonObject)?.let { s -> ConversationSummary.fromJson(s) }
-            }.orEmpty().sortedWith(compareByDescending<ConversationSummary> { it.pinned }.thenByDescending { it.updatedAt })
-            val runner = snapshot?.get("runner")?.let { (it as? JsonObject)?.let { r -> RunnerState.fromJson(r) } }
-            val engines = (snapshot?.get("engines") as? JsonObject)?.let { EnginesState.fromJson(it) }
-            val directories = (snapshot?.get("directories") as? JsonObject)?.let { recentDirectories(it) }
-            state.value = state.value.copy(
-                conn = ConnState.Connected(server),
-                lastServer = server,
-                cachedAt = null,
-                summaries = summaries,
-                runner = runner,
-                team = TeamRun.listFrom(snapshot?.get("team") as? JsonObject),
-                terminals = TerminalInfo.listFrom(snapshot?.get("terminals") as? JsonObject),
-                engines = engines?.engines ?: emptyList(),
-                defaultEngineID = engines?.defaultEngineID,
-                directories = directories,
-                usage = emptyMap(),
-            )
-            // 新对话默认的任务模式只在 settings 里（hello 不带）：不挡着连接，后台取一下
-            scope.launch { refreshSettings() }
-            // 连上就订活动（审批提醒、任务状态）：要回复里的快照（以前 notify 拿不到快照，
-            // 之后的事件又只更新已有的条目，活动列表一直是空的）
-            scope.launch { refreshActivities() }
-            // 定时任务不在 hello 里：取一次（之后这个客户端就收 loops 事件）
-            if (server.features.contains("loops")) scope.launch { runCatching { refreshLoops() } }
-            if (assistantWanted) runCatching { subscribeAssistant() }
-            // 开着一段会话（断线前开的 / 离线时看的快照）：重新订上，换成实时的
-            state.value.openConversationId?.let { id -> scope.launch { runCatching { subscribeConversation(id) } } }
-            return server
+            return greet(rpc)
         } catch (e: Exception) {
             // 传输层已经报过更具体的原因（比如 not_friends）就别用泛泛的「连接已关闭」盖掉它
             val known = (state.value.conn as? ConnState.Failed)?.message
             val message = known?.takeIf { it.isNotBlank() && it != "连接已关闭" } ?: e.message ?: "连接失败"
-            state.value = state.value.copy(conn = ConnState.Failed(message))
+            state.update { now -> now.copy(conn = ConnState.Failed(message)) }
             cleanupTransport()
             throw e
         }
+    }
+
+    /** hello（REMOTE.md §4），收下那台的状态，再把不在 hello 里的几样取回来 */
+    private suspend fun greet(rpc: RpcClient): ServerInfo {
+        val helloParams = buildJsonObject {
+            put("protocol", PROTOCOL_VERSION)
+            put("client", buildJsonObject {
+                put("name", "Friday")
+                put("version", appVersion)
+                put("platform", "android")
+                put("kind", "mobile")
+            })
+            // messagePatch：会话只发变了的；deltas：写着的字只发接在后面的、会话列表只发变了的几段（EDITH 的网关有，Friday 不认就照旧）
+            put("features", kotlinx.serialization.json.JsonArray(listOf("messagePatch", "deltas").map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
+        val result = rpc.request("hello", helloParams)
+        val obj = result.jsonObject
+        val server = ServerInfo.fromJson(obj["server"]?.jsonObject ?: JsonObject(emptyMap()))
+        val snapshot = obj["state"]?.jsonObject
+        val summaries = (snapshot?.get("summaries") as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.let { s -> ConversationSummary.fromJson(s) }
+        }.orEmpty().sortedWith(compareByDescending<ConversationSummary> { it.pinned }.thenByDescending { it.updatedAt })
+        val runner = snapshot?.get("runner")?.let { (it as? JsonObject)?.let { r -> RunnerState.fromJson(r) } }
+        val engines = (snapshot?.get("engines") as? JsonObject)?.let { EnginesState.fromJson(it) }
+        val directories = (snapshot?.get("directories") as? JsonObject)?.let { recentDirectories(it) }
+        state.update { now -> now.copy(
+            conn = ConnState.Connected(server),
+            lastServer = server,
+            cachedAt = null,
+            summaries = summaries,
+            runner = runner,
+            team = TeamRun.listFrom(snapshot?.get("team") as? JsonObject),
+            terminals = TerminalInfo.listFrom(snapshot?.get("terminals") as? JsonObject),
+            engines = engines?.engines ?: emptyList(),
+            defaultEngineID = engines?.defaultEngineID,
+            directories = directories,
+            usage = emptyMap(),
+        ) }
+        // 新对话默认的任务模式只在 settings 里（hello 不带）：不挡着连接，后台取一下
+        scope.launch { refreshSettings() }
+        // 连上就订活动（审批提醒、任务状态）：要回复里的快照（以前 notify 拿不到快照，
+        // 之后的事件又只更新已有的条目，活动列表一直是空的）
+        scope.launch { refreshActivities() }
+        // 定时任务不在 hello 里：取一次（之后这个客户端就收 loops 事件）
+        if (server.features.contains("loops")) scope.launch { runCatching { refreshLoops() } }
+        if (assistantWanted) runCatching { subscribeAssistant() }
+        // 开着一段会话（断线前开的 / 离线时看的快照）：重新订上，换成实时的
+        state.value.openConversationId?.let { id -> scope.launch { runCatching { subscribeConversation(id) } } }
+        return server
     }
 
     private fun startEventLoop(rpc: RpcClient) {
@@ -334,9 +348,9 @@ class FridayClient(
             // 数据留着（标成「这会儿的」），界面上照样看得到，连回来再换成实时的
             val since = state.value.cachedAt ?: System.currentTimeMillis()
             if (state.value.conn is ConnState.Connected || state.value.conn is ConnState.Connecting) {
-                state.value = state.value.copy(conn = ConnState.Failed(reason ?: "连接断开，自动重连中…"), cachedAt = since)
+                state.update { now -> now.copy(conn = ConnState.Failed(reason ?: "连接断开，自动重连中…"), cachedAt = since) }
             } else if (reason != null) {
-                state.value = state.value.copy(conn = ConnState.Failed(reason), cachedAt = since)
+                state.update { now -> now.copy(conn = ConnState.Failed(reason), cachedAt = since) }
             }
             scheduleReconnect()
         }
@@ -376,7 +390,7 @@ class FridayClient(
         teardownConnection()
         assistantWanted = false
         val since = state.value.cachedAt ?: System.currentTimeMillis()
-        state.value = state.value.copy(
+        state.update { now -> now.copy(
             conn = ConnState.Disconnected,
             runner = null,
             activities = emptyList(),
@@ -386,7 +400,7 @@ class FridayClient(
             openConversationId = null,
             chat = null,
             cachedAt = if (dataBotId > 0) since else null,
-        )
+        ) }
     }
 
     /** 退出登录：数据全清（快照由 AppModel 删） */
@@ -429,52 +443,59 @@ class FridayClient(
             "summaries" -> {
                 val list = (params["summaries"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
                     (it as? JsonObject)?.let { s -> ConversationSummary.fromJson(s) }
-                }.orEmpty().sortedWith(compareByDescending<ConversationSummary> { it.pinned }.thenByDescending { it.updatedAt })
-                state.value = state.value.copy(summaries = list)
+                }.orEmpty()
+                // partial：只带变了的几段，ids 是现在全部的
+                val all = if (params.bool("partial") == true) {
+                    val known = state.value.summaries.associateBy { it.id } + list.associateBy { it.id }
+                    params.strList("ids").mapNotNull { known[it] }
+                } else {
+                    list
+                }
+                state.update { now -> now.copy(
+                    summaries = all.sortedWith(compareByDescending<ConversationSummary> { it.pinned }.thenByDescending { it.updatedAt }),
+                ) }
             }
-            "runner" -> state.value = state.value.copy(runner = RunnerState.fromJson(params))
+            "runner" -> state.update { now -> now.copy(runner = RunnerState.fromJson(params)) }
             // 子 Agent 登记 / 注销、在做什么、第几步变了（整份 TeamState）
-            "team" -> state.value = state.value.copy(team = TeamRun.listFrom(params))
+            "team" -> state.update { now -> now.copy(team = TeamRun.listFrom(params)) }
             // 内置终端开了、关了、跑完了（整份 TerminalsState）
-            "terminals" -> state.value = state.value.copy(terminals = TerminalInfo.listFrom(params))
+            "terminals" -> state.update { now -> now.copy(terminals = TerminalInfo.listFrom(params)) }
             // 定时任务变了（整份 LoopsState；调过 loops.* 才收）
-            "loops" -> state.value = state.value.copy(loops = LoopTask.listFrom(params))
-            "directories" -> state.value = state.value.copy(directories = recentDirectories(params))
+            "loops" -> state.update { now -> now.copy(loops = LoopTask.listFrom(params)) }
+            "directories" -> state.update { now -> now.copy(directories = recentDirectories(params)) }
             "engines" -> {
                 val engines = EnginesState.fromJson((params["engines"] as? JsonObject) ?: params)
-                state.value = state.value.copy(engines = engines.engines, defaultEngineID = engines.defaultEngineID)
+                state.update { now -> now.copy(engines = engines.engines, defaultEngineID = engines.defaultEngineID) }
             }
-            "attention" -> state.value = state.value.copy(attentionTick = state.value.attentionTick + 1)
+            "attention" -> state.update { now -> now.copy(attentionTick = now.attentionTick + 1) }
             "activity" -> applyActivity(params)
             "activity.assistant" -> {
                 // 这台开着自己的助手：会话归它汇报（ASSISTANT.md §4.3）。助手页顶栏那行提示用
                 val on = params.bool("enabled") ?: false
-                state.value = state.value.copy(
-                    assistant = state.value.assistant?.copy(enabled = on) ?: state.value.assistant,
-                )
+                state.update { now -> now.copy(
+                    assistant = now.assistant?.copy(enabled = on) ?: now.assistant,
+                ) }
             }
             "assistant.state" -> {
                 val s = (params["state"] as? JsonObject) ?: params
                 val next = AssistantState.fromJson(s)
-                val current = state.value
-                state.value = current.copy(
-                    assistant = next,
-                    assistantAwaiting = awaitingAfterState(current.assistantAwaiting, current.assistant, next),
-                )
+                state.update { now ->
+                    now.copy(assistant = next, assistantAwaiting = awaitingAfterState(now.assistantAwaiting, now.assistant, next))
+                }
             }
             "assistant.entry" -> applyAssistantEntry((params["entry"] as? JsonObject)?.let { JournalEntry.fromJson(it) })
             "assistant.board" -> {
                 val board = (params["board"] as? JsonObject)?.let { Board.fromJson(it) }
-                if (board != null) state.value = state.value.copy(assistantBoard = board)
+                if (board != null) state.update { now -> now.copy(assistantBoard = board) }
             }
-            "assistant.channels" -> state.value = state.value.copy(
+            "assistant.channels" -> state.update { now -> now.copy(
                 assistantChannels = (params["channels"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
                     (it as? JsonObject)?.let { c -> AssistantChannel.fromJson(c) }
                 } ?: emptyList(),
-            )
-            "assistant.reset" -> state.value = state.value.copy(
+            ) }
+            "assistant.reset" -> state.update { now -> now.copy(
                 assistantEntries = emptyList(), assistantHasOlder = false, assistantAwaiting = false,
-            )
+            ) }
             "conversation" -> applyConversation(params)
             "message" -> applyMessage(params, patch = false)
             "message.patch" -> applyMessage(params, patch = true)
@@ -483,14 +504,13 @@ class FridayClient(
                 val rt = (params["runtime"] as? JsonObject)?.let { Runtime.fromJson(it) } ?: return
                 updateChat(id) { it.copy(runtime = rt) }
             }
-            "bridgeError" -> state.value = state.value.copy(conn = ConnState.Failed(params.str("message") ?: "桥错误"))
+            "bridgeError" -> state.update { now -> now.copy(conn = ConnState.Failed(params.str("message") ?: "桥错误")) }
             else -> {}
         }
     }
 
     private fun applyActivity(params: JsonObject) {
-        val current = state.value.activities
-        state.value = state.value.copy(activities = mergeActivity(current, params) ?: return)
+        state.update { now -> now.copy(activities = mergeActivity(now.activities, params) ?: return) }
     }
 
     private suspend fun refreshActivities() {
@@ -501,17 +521,15 @@ class FridayClient(
             val sessions = (obj["sessions"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull {
                 (it as? JsonObject)?.let { s -> SessionActivity.fromJson(s) }
             }.orEmpty().sortedByDescending { it.updatedAt }
-            state.value = state.value.copy(activities = sessions)
+            state.update { now -> now.copy(activities = sessions) }
         }
     }
 
     private fun applyConversation(params: JsonObject) {
         val convo = (params["conversation"] as? JsonObject)?.let { Conversation.fromJson(it) } ?: return
         val partial = params["partial"]?.jsonPrimitive?.booleanOrNull ?: false
-        val current = state.value.chat
-        if (current == null || current.id != convo.id) return
         if (!partial) {
-            state.value = state.value.copy(chat = mergeVersions(
+            updateChat(convo.id) { current -> mergeVersions(
                 ChatState(
                     id = convo.id,
                     title = convo.title,
@@ -523,21 +541,19 @@ class FridayClient(
                     // 分批订着、那边切了更早的分支：服务端重定窗口整个重发，带 hasOlder
                     hasOlder = params.bool("hasOlder") ?: false,
                 ), params
-            ))
+            ) }
         } else {
             // partial：只带变化的消息，nodeIDs 是完整顺序
             val nodeIds = params.strList("nodeIDs")
-            val nodes = current.nodes.toMutableMap()
-            convo.nodes.forEach { nodes[it.id] = it }
-            state.value = state.value.copy(chat = mergeVersions(
+            updateChat(convo.id) { current -> mergeVersions(
                 current.copy(
                     title = convo.title,
-                    nodes = nodes,
+                    nodes = current.nodes + convo.nodes.associateBy { it.id },
                     order = nodeIds.ifEmpty { current.order },
                     selectedChildren = convo.selectedChildren,
                     workingDirectory = convo.workingDirectory ?: current.workingDirectory,
                 ), params
-            ))
+            ) }
         }
     }
 
@@ -613,9 +629,7 @@ class FridayClient(
     }
 
     private fun updateChat(id: String, transform: (ChatState) -> ChatState) {
-        val chat = state.value.chat ?: return
-        if (chat.id != id) return
-        state.value = state.value.copy(chat = transform(chat))
+        state.update { now -> now.chat?.takeIf { it.id == id }?.let { now.copy(chat = transform(it)) } ?: now }
     }
 
     // MARK: 会话操作
@@ -626,7 +640,7 @@ class FridayClient(
         val rpc = rpc ?: run {
             val cached = cache?.loadChat(dataBotId, id)
                 ?: throw Exception("没连上远程机器，这段会话也没有存下来的内容")
-            state.value = state.value.copy(openConversationId = id, chat = cached)
+            state.update { now -> now.copy(openConversationId = id, chat = cached) }
             return
         }
         // 换到另一段：马上换过去，不等服务端回（以前等 conversation.subscribe 回来才换，
@@ -735,7 +749,7 @@ class FridayClient(
     fun closeConversation() {
         val chat = state.value.chat ?: return
         rpc?.notify("conversation.unsubscribe", buildJsonObject { put("id", chat.id) })
-        state.value = state.value.copy(openConversationId = null, chat = null)
+        state.update { now -> now.copy(openConversationId = null, chat = null) }
     }
 
     /** 新建会话（客户端编 UUID，REMOTE.md §6 conversation.create）并订阅 */
@@ -822,7 +836,7 @@ class FridayClient(
     suspend fun refreshLoops() {
         val rpc = rpc ?: return
         val result = rpc.request("loops.list").jsonObject
-        state.value = state.value.copy(loops = LoopTask.listFrom(result))
+        state.update { now -> now.copy(loops = LoopTask.listFrom(result)) }
     }
 
     /** 暂停 / 恢复一个定时任务（恢复时不补暂停期间错过的） */
@@ -832,21 +846,21 @@ class FridayClient(
             put("id", id)
             put("paused", paused)
         }).jsonObject
-        state.value = state.value.copy(loops = LoopTask.listFrom(result))
+        state.update { now -> now.copy(loops = LoopTask.listFrom(result)) }
     }
 
     /** 马上跑一次（在跑的不重复跑） */
     suspend fun runLoopNow(id: String) {
         val rpc = rpc ?: throw Exception("未连接")
         val result = rpc.request("loops.runNow", buildJsonObject { put("id", id) }).jsonObject
-        state.value = state.value.copy(loops = LoopTask.listFrom(result))
+        state.update { now -> now.copy(loops = LoopTask.listFrom(result)) }
     }
 
     /** 结束一个定时任务：删掉，以后不再跑（这一次已经开始了的不打断；系统任务删不了，回错误 4） */
     suspend fun removeLoop(id: String) {
         val rpc = rpc ?: throw Exception("未连接")
         val result = rpc.request("loops.remove", buildJsonObject { put("id", id) }).jsonObject
-        state.value = state.value.copy(loops = LoopTask.listFrom(result))
+        state.update { now -> now.copy(loops = LoopTask.listFrom(result)) }
     }
 
     /** 切到另一条分支（parentKey 空串 = 根消息那一层） */
@@ -873,10 +887,10 @@ class FridayClient(
     suspend fun subscribeAssistant(count: Int = 100) {
         val rpc = rpc ?: throw Exception("未连接")
         assistantWanted = true
-        state.value = state.value.copy(assistantLoading = true, assistantError = null)
+        state.update { now -> now.copy(assistantLoading = true, assistantError = null) }
         try {
             val obj = rpc.request("assistant.subscribe", buildJsonObject { put("count", count) }).jsonObject
-            state.value = state.value.copy(
+            state.update { now -> now.copy(
                 assistant = (obj["state"] as? JsonObject)?.let { AssistantState.fromJson(it) },
                 assistantBoard = (obj["board"] as? JsonObject)?.let { Board.fromJson(it) },
                 assistantEntries = journalEntries(obj["entries"]),
@@ -885,14 +899,14 @@ class FridayClient(
                 } ?: emptyList(),
                 assistantHasOlder = true,
                 assistantLoading = false,
-            )
+            ) }
         } catch (e: Exception) {
-            state.value = state.value.copy(
+            state.update { now -> now.copy(
                 assistantLoading = false,
                 assistantError = if (e is RpcException && e.code == RpcErrors.MethodNotFound)
-                    "这台上的 Friday 还没有助手（2.3 之前的版本没有这套接口）"
+                    "这台机器上的程序太旧，还没有助手"
                 else e.message ?: "订阅助手失败",
-            )
+            ) }
         }
     }
 
@@ -909,20 +923,20 @@ class FridayClient(
         val state0 = state.value
         if (state0.assistantLoading) return
         val oldest = state0.assistantEntries.minByOrNull { it.at }?.at ?: return
-        state.value = state0.copy(assistantLoading = true)
+        state.update { it.copy(assistantLoading = true) }
         runCatching {
             val obj = rpc.request("assistant.history", buildJsonObject {
                 put("before", oldest)
                 put("limit", 100)
             }).jsonObject
             val older = journalEntries(obj["entries"])
-            state.value = state.value.copy(
-                assistantEntries = (older + state.value.assistantEntries).distinctBy { it.id }
+            state.update { now -> now.copy(
+                assistantEntries = (older + now.assistantEntries).distinctBy { it.id }
                     .sortedBy { it.at },
                 assistantHasOlder = obj.bool("hasOlder") ?: false,
                 assistantLoading = false,
-            )
-        }.onFailure { state.value = state.value.copy(assistantLoading = false) }
+            ) }
+        }.onFailure { state.update { now -> now.copy(assistantLoading = false) } }
     }
 
     /**
@@ -943,11 +957,11 @@ class FridayClient(
 
     /** 说完话先摆上「思考中…」；它一直没开始反应（主机忙别的、没接上大脑……）就别一直挂着 */
     private fun awaitAssistantReply() {
-        state.value = state.value.copy(assistantAwaiting = true)
+        state.update { now -> now.copy(assistantAwaiting = true) }
         awaitJob?.cancel()
         awaitJob = scope.launch {
             delay(ASSISTANT_AWAIT_MS)
-            state.value = state.value.copy(assistantAwaiting = false)
+            state.update { now -> now.copy(assistantAwaiting = false) }
         }
     }
 
@@ -968,8 +982,7 @@ class FridayClient(
 
     /** 先在本地改，输入框上的选择器立刻反映；服务端推回来的 assistant.state 会盖回来 */
     private fun updateAssistantLocally(transform: (AssistantConfig) -> AssistantConfig) {
-        val current = state.value.assistant ?: return
-        state.value = state.value.copy(assistant = current.copy(config = transform(current.config)))
+        state.update { now -> now.copy(assistant = now.assistant?.let { it.copy(config = transform(it.config)) }) }
     }
 
     /** 打断正在说的（assistant.stop） */
@@ -982,11 +995,11 @@ class FridayClient(
     suspend fun setAssistantEnabled(enabled: Boolean) {
         val rpc = rpc ?: throw Exception("未连接")
         val before = state.value.assistant
-        state.value = state.value.copy(assistant = before?.copy(enabled = enabled, config = before.config.copy(enabled = enabled)))
+        state.update { now -> now.copy(assistant = before?.copy(enabled = enabled, config = before.config.copy(enabled = enabled))) }
         try {
             rpc.request("assistant.settings.update", buildJsonObject { put("enabled", enabled) })
         } catch (e: Exception) {
-            state.value = state.value.copy(assistant = before, assistantError = e.message)
+            state.update { now -> now.copy(assistant = before, assistantError = e.message) }
             throw e
         }
     }
@@ -1001,15 +1014,15 @@ class FridayClient(
         val rpc = rpc ?: throw Exception("未连接")
         val before = state.value.assistant
         val change = buildJsonObject { put(key, value) }
-        state.value = state.value.copy(assistant = assistantWithConfig(before, changes = change))
+        state.update { now -> now.copy(assistant = assistantWithConfig(before, changes = change)) }
         val result = try {
             rpc.request("assistant.settings.update", change)
         } catch (e: Exception) {
-            state.value = state.value.copy(assistant = before)
+            state.update { now -> now.copy(assistant = before) }
             throw e
         }
         ((result as? JsonObject)?.get("config") as? JsonObject)?.let { confirmed ->
-            state.value = state.value.copy(assistant = assistantWithConfig(state.value.assistant, confirmed = confirmed))
+            state.update { now -> now.copy(assistant = assistantWithConfig(now.assistant, confirmed = confirmed)) }
         }
     }
 
@@ -1034,15 +1047,17 @@ class FridayClient(
     /** 日志加了一条 / 改了同一条（流式的回复按 id 合并，80 毫秒一批） */
     private fun applyAssistantEntry(entry: JournalEntry?) {
         if (entry == null || entry.id.isEmpty()) return
-        val current = state.value
-        val list = current.assistantEntries.toMutableList()
-        val index = list.indexOfFirst { it.id == entry.id }
-        val previous = list.getOrNull(index)
-        if (index >= 0) list[index] = entry else list.add(entry)
-        state.value = current.copy(
-            assistantEntries = list.sortedBy { it.at },
-            assistantAwaiting = current.assistantAwaiting && !(index < 0 && answersAwaiting(entry)),
-        )
+        var previous: JournalEntry? = null
+        state.update { now ->
+            val list = now.assistantEntries.toMutableList()
+            val index = list.indexOfFirst { it.id == entry.id }
+            previous = list.getOrNull(index)
+            if (index >= 0) list[index] = entry else list.add(entry)
+            now.copy(
+                assistantEntries = list.sortedBy { it.at },
+                assistantAwaiting = now.assistantAwaiting && !(index < 0 && answersAwaiting(entry)),
+            )
+        }
         if (replyFinished(previous, entry)) _assistantReplies.tryEmit(entry)
     }
 
@@ -1052,7 +1067,7 @@ class FridayClient(
     suspend fun refreshSettings() {
         val rpc = rpc ?: return
         runCatching { rpc.request("settings.get").jsonObject }.onSuccess { settings ->
-            settings.str("teamMode")?.let { state.value = state.value.copy(defaultTeamMode = it) }
+            settings.str("teamMode")?.let { state.update { now -> now.copy(defaultTeamMode = it) } }
         }
     }
 
@@ -1068,7 +1083,7 @@ class FridayClient(
         })
         updateSummary(conversationID) { it.copy(engineID = engineID) }
         runCatching { rpc.request("settings.update", buildJsonObject { put("defaultEngineID", engineID) }) }
-            .onSuccess { state.value = state.value.copy(defaultEngineID = engineID) }
+            .onSuccess { state.update { now -> now.copy(defaultEngineID = engineID) } }
     }
 
     /** 换这段对话的思考档位（runner.setThinking {conversationID, level}） */
@@ -1098,14 +1113,14 @@ class FridayClient(
             rpc.request("settings.update", buildJsonObject { put("teamMode", mode) })
         }
         updateSummary(conversationID) { it.copy(teamMode = mode) }
-        state.value = state.value.copy(defaultTeamMode = mode)
+        state.update { now -> now.copy(defaultTeamMode = mode) }
     }
 
     /** 新对话默认的任务模式（settings.update teamMode）：助手开的会话也跟着它 */
     suspend fun setDefaultTeamMode(mode: String) {
         val rpc = rpc ?: throw Exception("未连接")
         rpc.request("settings.update", buildJsonObject { put("teamMode", mode) })
-        state.value = state.value.copy(defaultTeamMode = mode)
+        state.update { now -> now.copy(defaultTeamMode = mode) }
     }
 
     // MARK: 余额 / 用量（REMOTE.md §6「在线服务」services.usage，2.6 起 serviceUsage）
@@ -1154,10 +1169,7 @@ class FridayClient(
     }
 
     private fun setUsage(key: String, transform: (UsageInfo?) -> UsageInfo) {
-        synchronized(this) {
-            val map = state.value.usage
-            state.value = state.value.copy(usage = map + (key to transform(map[key])))
-        }
+        state.update { now -> now.copy(usage = now.usage + (key to transform(now.usage[key]))) }
     }
 
     // MARK: 工作目录（REMOTE.md §5 DirectoriesState、§6 runner.setWorkingDirectory / fs.list）
@@ -1174,7 +1186,7 @@ class FridayClient(
         val rpc = rpc ?: return
         if (state.value.directories == null) return
         runCatching { rpc.request("directories.get").jsonObject }
-            .onSuccess { state.value = state.value.copy(directories = recentDirectories(it)) }
+            .onSuccess { state.update { now -> now.copy(directories = recentDirectories(it)) } }
     }
 
     /**
@@ -1200,7 +1212,7 @@ class FridayClient(
     suspend fun forgetDirectory(path: String) {
         val rpc = rpc ?: return
         runCatching { rpc.request("directories.remove", buildJsonObject { put("path", path) }) }
-        state.value = state.value.copy(directories = state.value.directories?.filterNot { it.path == path })
+        state.update { now -> now.copy(directories = now.directories?.filterNot { it.path == path }) }
     }
 
     /** 浏览这台机器上的一层子目录（fs.list；不给 path 是主目录） */
@@ -1226,9 +1238,7 @@ class FridayClient(
     val target: RemoteTarget? get() = lastTarget
 
     private fun updateSummary(id: String, transform: (ConversationSummary) -> ConversationSummary) {
-        val list = state.value.summaries
-        if (list.none { it.id == id }) return
-        state.value = state.value.copy(summaries = list.map { if (it.id == id) transform(it) else it })
+        state.update { now -> now.copy(summaries = now.summaries.map { if (it.id == id) transform(it) else it }) }
     }
 
     // MARK: 会话管理
@@ -1252,7 +1262,7 @@ class FridayClient(
         rpc?.request("conversation.remove", buildJsonObject { put("id", id) })
         cache?.removeChat(dataBotId, id)
         if (state.value.openConversationId == id) {
-            state.value = state.value.copy(openConversationId = null, chat = null)
+            state.update { now -> now.copy(openConversationId = null, chat = null) }
         }
     }
 
@@ -1282,7 +1292,7 @@ class FridayClient(
         answers: List<String>? = null,
         reply: String? = null,
     ): Result<Unit> {
-        val rpc = rpc ?: return Result.failure(Exception("没连上远程 Friday"))
+        val rpc = rpc ?: return Result.failure(Exception("没连上远程机器"))
         val params = buildJsonObject {
             put("eventID", eventID)
             put("approved", approved)

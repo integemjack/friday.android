@@ -310,11 +310,24 @@ fun ToolMedia(tool: com.integemjack.friday.proto.ToolEvent, workingDirectory: St
             if (source.kind == "image") RemoteImage(source, Modifier.fillMaxWidth())
             else MediaChip(source, modifier = Modifier.fillMaxWidth())
         }
+        if (argSource == null) RemoteFilesView(remember(tool) { com.integemjack.friday.proto.toolFiles(tool) }, workingDirectory)
         tool.media.forEach { attachment ->
             val source = MediaSource.Attachment(attachment)
             if (attachment.isImage) RemoteImage(source, Modifier.fillMaxWidth(), attachment.caption)
             else MediaChip(source, modifier = Modifier.fillMaxWidth())
         }
+    }
+}
+
+/** 那台机器上的几个文件：图片直接显示，别的一行名字、点了打开 */
+@Composable
+fun RemoteFilesView(paths: List<String>, workingDirectory: String? = null) {
+    paths.forEach { path ->
+        val source = remember(path, workingDirectory) {
+            MediaSource.ToolPath(com.integemjack.friday.proto.mediaKindOf(path), path, workingDirectory)
+        }
+        if (source.kind == "image") RemoteImage(source, Modifier.fillMaxWidth())
+        else MediaChip(source, modifier = Modifier.fillMaxWidth())
     }
 }
 

@@ -156,10 +156,10 @@ class ConnectionService : Service() {
             calling -> "正在跟助手通话"
             schat.phase != SchatService.Phase.Online -> "SChat 没连上，网络回来就自动重连"
             state.conn is ConnState.Connected -> buildString {
-                append("已连上 ").append(host ?: "远程 Friday")
+                append("已连上 ").append(host ?: "远程机器")
                 if (waiting > 0) append(" · $waiting 个等你确认")
             }
-            state.conn is ConnState.Connecting -> "正在连 ${host ?: "远程 Friday"}…"
+            state.conn is ConnState.Connecting -> "正在连 ${host ?: "远程机器"}…"
             else -> "连接断了，自动重连中…"
         } + wakeSuffix(model.wake.status.value.phase, calling)
         val open = PendingIntent.getActivity(

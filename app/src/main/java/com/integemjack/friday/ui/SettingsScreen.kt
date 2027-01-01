@@ -262,7 +262,7 @@ private fun BackgroundCard() {
         Spacer(Modifier.height(6.dp))
         Text(
             if (keepAlive) {
-                "切到后台、锁屏以后也一直连着远程 Friday：待确认的调用、助手的消息照样进来，通知栏有一条常驻的「后台保持连接」。会多耗一点电。"
+                "切到后台、锁屏以后也一直连着远程机器：待确认的调用、助手的消息照样进来，通知栏有一条常驻的「后台保持连接」。会多耗一点电。"
             } else {
                 "关着：切到后台一会儿系统就可能把连接断掉，回到 App 时再自动连上。"
             },
@@ -656,7 +656,7 @@ private fun AssistantCard() {
         Spacer(Modifier.height(8.dp))
         when {
             !state.connected -> Text(
-                "连上远程 Friday 之后，这里改的是那台机器上的助手（每台各一个）。",
+                "连上远程机器之后，这里改的是那台机器上的助手（每台各一个）。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -891,7 +891,7 @@ private fun AboutCard() {
         SectionTitle(icon = Icons.Filled.Info, title = "关于")
         Spacer(Modifier.height(8.dp))
         Text(
-            "Friday Android：远程 Friday 的手机客户端（助手 / 会话 / 设置）。" +
+            "Friday Android：远程 EDITH / Friday 的手机客户端（助手 / 会话 / 设置）。" +
                 "协议按 Friday/qt/docs/REMOTE.md 实现；对应桌面版 friday-desktop-work。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

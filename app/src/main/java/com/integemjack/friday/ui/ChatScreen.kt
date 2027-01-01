@@ -92,6 +92,7 @@ import com.integemjack.friday.proto.Runtime
 import com.integemjack.friday.proto.TaskSnapshot
 import com.integemjack.friday.proto.ToolEvent
 import com.integemjack.friday.proto.blockMedia
+import com.integemjack.friday.proto.splitAttached
 import com.integemjack.friday.proto.blockText
 import com.integemjack.friday.proto.blockThinking
 import com.integemjack.friday.proto.blockTool
@@ -351,7 +352,7 @@ fun ChatComposer(drafts: ChatDrafts) {
     val engines = state.usableEngines
     val engineID = summary?.engineID?.takeIf { it.isNotEmpty() } ?: runtime?.engineID ?: state.defaultEngineID
     val engine = engines.firstOrNull { it.id == engineID }
-    val teamMode = normalizeTeamMode(summary?.teamMode ?: state.defaultTeamMode)
+    val teamMode = normalizeTeamMode(summary?.teamMode ?: state.defaultTeamMode, state.teamModes)
     val levels = runtime?.thinkingLevels ?: ALL_THINKING_LEVELS
     val thinking = effectiveThinking(summary?.thinking ?: runtime?.thinkingLevel, levels)
     val directory = chat?.workingDirectory?.takeIf { it.isNotBlank() }
@@ -472,7 +473,7 @@ fun ChatComposer(drafts: ChatDrafts) {
                     title = "任务模式",
                     value = teamLabel,
                     footnote = "只换这段对话的，同时记成新对话的默认",
-                    choices = TEAM_MODES.map { MenuChoice(it.raw, it.title, it.detail, selected = it.raw == teamMode) },
+                    choices = teamModesOf(state.teamModes).map { MenuChoice(it.raw, it.title, it.detail, selected = it.raw == teamMode) },
                     onChoose = { mode -> change("任务模式") { model.client.setTeamMode(id, mode) } },
                 ),
                 ChoiceRow(
@@ -619,7 +620,7 @@ private fun QueuedRow(item: QueuedInput) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
-                item.text.ifBlank { if (item.attachments.isNotEmpty()) "（${item.attachments.size} 个附件）" else "（空）" },
+                splitAttached(item.text).first.ifBlank { if (item.attachments.isNotEmpty()) "（${item.attachments.size} 个附件）" else "（空）" },
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
             )
@@ -681,7 +682,17 @@ private fun MessageItem(
                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) { MessageBlocks(message, workingDirectory, generating = false) }
+            ) {
+                // EDITH 把附件写在话的末尾：拆出来画成图片 / 文件
+                val said = remember(message) { message.text }
+                val (words, files) = remember(said) { splitAttached(said) }
+                if (files.isEmpty()) {
+                    MessageBlocks(message, workingDirectory, generating = false)
+                } else {
+                    if (words.isNotBlank()) Text(words, style = MaterialTheme.typography.bodyMedium)
+                    RemoteFilesView(files)
+                }
+            }
         } else {
             // 没有气泡也就没有按下去的那块底色：长按不画水波纹，弹出菜单就是反馈
             Column(

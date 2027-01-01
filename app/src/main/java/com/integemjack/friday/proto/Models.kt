@@ -132,9 +132,18 @@ data class ServerInfo(
     val host: String?, // server / desktop / swift
     val defaultWorkingDirectory: String?,
     val features: List<String>,
+    /** 那头是 EDITH（它的网关说 Friday 的协议）：它的版本号；Friday 没有这一项 */
+    val edith: String? = null,
+    /** 那台有哪几种任务模式；null = 没说（都有） */
+    val teamModes: List<String>? = null,
 ) {
     val isDesktop: Boolean get() = host == "desktop"
-    val displayName: String get() = if (isDesktop) "Friday 桌面端 $version" else "Friday $version"
+    val displayName: String
+        get() = when {
+            edith != null -> "EDITH $edith".trim()
+            isDesktop -> "Friday 桌面端 $version"
+            else -> "Friday $version"
+        }
 
     companion object {
         fun fromJson(o: JsonObject): ServerInfo = ServerInfo(
@@ -148,6 +157,8 @@ data class ServerInfo(
             features = (o["features"] as? kotlinx.serialization.json.JsonArray)
                 ?.mapNotNull { (it as? JsonObject)?.str("name") ?: (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
                 .orEmpty(),
+            edith = o.str("edith"),
+            teamModes = if (o["teamModes"] is kotlinx.serialization.json.JsonArray) o.strList("teamModes") else null,
         )
     }
 }
@@ -254,6 +265,39 @@ fun toolMediaSource(name: String, arguments: String): Pair<String, String>? {
         else -> "audio"
     }
     return kind to src
+}
+
+/** 一个文件是哪种媒体：image / video / audio，别的是 file（看扩展名） */
+fun mediaKindOf(path: String): String = when {
+    path.substringAfterLast('.', "").lowercase() in MediaAttachment.IMAGE_EXT -> "image"
+    mimeOf(path).startsWith("video/") -> "video"
+    mimeOf(path).startsWith("audio/") -> "audio"
+    else -> "file"
+}
+
+/**
+ * 这一步读到的、做出来的图片、声音、视频（EDITH 不带 media 块）：读的那个文件、能力结果里「文件：…」那几行。
+ * 网页的截图是它自己看的，不放；一步最多 9 个（同 edith.build 桌面端）
+ */
+fun toolFiles(tool: ToolEvent): List<String> {
+    if (tool.media.isNotEmpty() || tool.status != "succeeded" || tool.name.contains("browser") || tool.name == "run_shell") return emptyList()
+    val paths = if (tool.name == "read_file") {
+        val arguments = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(tool.arguments) }.getOrNull() as? JsonObject
+        listOfNotNull(arguments?.str("path"))
+    } else {
+        tool.result.lines().filter { it.startsWith("文件：") }.map { it.removePrefix("文件：").trim() }
+    }
+    return paths.filter { mediaKindOf(it) != "file" }.distinct().take(9)
+}
+
+private const val ATTACHED = "\n\n（附件，在这台机器上："
+
+/** 用户的话和它带的附件：EDITH 把附件记成话后面的一句「（附件，在这台机器上：甲、乙）」 */
+fun splitAttached(text: String): Pair<String, List<String>> {
+    val at = text.lastIndexOf(ATTACHED)
+    if (at < 0 || !text.endsWith('）')) return text to emptyList()
+    val files = text.substring(at + ATTACHED.length, text.length - 1)
+    return if ('\n' in files) text to emptyList() else text.substring(0, at) to files.split('、')
 }
 
 data class ToolEvent(
@@ -695,6 +739,9 @@ data class JournalEntry(
     /** 工具那一条 */
     val tool: ToolInfo?
         get() = if (kind != "tool") null else data?.let { ToolInfo.fromJson(it) }
+
+    /** 你说这句时带的文件：在那台机器上的路径 */
+    val attachments: List<String> get() = if (kind == "user") data?.strList("attachments").orEmpty() else emptyList()
 
     /** 助手回复标了 silent 的不显示 */
     val silent: Boolean get() = data?.bool("silent") ?: false

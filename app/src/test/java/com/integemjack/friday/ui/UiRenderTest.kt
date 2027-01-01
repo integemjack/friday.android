@@ -1686,7 +1686,7 @@ class UiRenderTest {
         render(model) { AssistantScreen() }
         compose.onNodeWithText("昨晚说的那句").assertExists()
         compose.onNodeWithText("存下来的", substring = true).assertExists()
-        assertNoText("连上远程 Friday 才有助手")
+        assertNoText("连上远程机器才有助手")
     }
 
     private fun journalEntry(id: String, kind: String, text: String, tool: String? = null) =

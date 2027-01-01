@@ -218,6 +218,60 @@ class ProtoLogicTest {
     }
 
     @Test
+    fun `EDITH 读到、做出来的图片声音视频`() {
+        fun tool(name: String, arguments: String, result: String, status: String = "succeeded") = ToolEvent("t", name, arguments, status, result)
+        assertEquals(listOf("图/a.PNG"), toolFiles(tool("read_file", """{"path":"图/a.PNG"}""", "这是图片")))
+        assertEquals(emptyList<String>(), toolFiles(tool("read_file", """{"path":"a.txt"}""", "文件：/x/b.png")))
+        val made = tool("generate_image", "{}", "画好了\n文件：/x/b.png\n文件：/x/c.mp3\n文件：/x/d.zip\n文件：/x/b.png")
+        assertEquals(listOf("/x/b.png", "/x/c.mp3"), toolFiles(made))
+        assertEquals(emptyList<String>(), toolFiles(made.copy(status = "running")))
+        assertEquals(emptyList<String>(), toolFiles(made.copy(name = "run_shell")))
+        assertEquals(emptyList<String>(), toolFiles(made.copy(name = "browser_open")))
+        assertEquals(listOf("image", "video", "audio", "file"), listOf("a.webp", "a.mov", "C:\\b\\c.wav", "a").map(::mediaKindOf))
+    }
+
+    @Test
+    fun `EDITH 附在话后面的附件拆得出来`() {
+        assertEquals("看看" to listOf("/u/a.png", "C:\\u\\b.txt"), splitAttached("看看\n\n（附件，在这台机器上：/u/a.png、C:\\u\\b.txt）"))
+        assertEquals("" to listOf("/u/a.png"), splitAttached("\n\n（附件，在这台机器上：/u/a.png）"))
+        for (said in listOf("看看（附件）", "说说\n\n（附件，在这台机器上：甲）怎么来的")) assertEquals(said to emptyList<String>(), splitAttached(said))
+    }
+
+    @Test
+    fun `连的是 EDITH：名字和任务模式照它说的`() {
+        fun server(text: String) = ServerInfo.fromJson(Json.parseToJsonElement(text) as JsonObject)
+        val edith = server("""{"version":"0.0.0","edith":"0.1.170","teamModes":["delegatesHeavy","ultra"],"features":["mkdir"]}""")
+        assertEquals("EDITH 0.1.170", edith.displayName)
+        assertEquals(listOf("delegatesHeavy", "ultra"), com.integemjack.friday.ui.teamModesOf(edith.teamModes).map { it.raw })
+        assertEquals("delegatesHeavy", com.integemjack.friday.ui.normalizeTeamMode(null, edith.teamModes))
+        assertEquals("ultra", com.integemjack.friday.ui.normalizeTeamMode("ultra", edith.teamModes))
+        // 存下来再读出来还是它
+        assertEquals(edith, ServerInfo.fromJson(com.integemjack.friday.data.StateCache.encodeServer(edith)))
+        val friday = server("""{"version":"2.97.8","host":"desktop"}""")
+        assertEquals("Friday 桌面端 2.97.8", friday.displayName)
+        assertEquals(3, com.integemjack.friday.ui.teamModesOf(friday.teamModes).size)
+        assertEquals("solo", com.integemjack.friday.ui.normalizeTeamMode(null, friday.teamModes))
+    }
+
+    @Test
+    fun `字只发接在后面的那截`() {
+        fun block(text: String) = Json.parseToJsonElement(text) as JsonObject
+        val blocks = listOf(
+            MessageBlock("a", block("""{"text":{"_0":"先看"}}""")),
+            MessageBlock("t", block("""{"tool":{"_0":{"id":"t","name":"delegate_task","status":"running","transcript":[{"id":"y","kind":{"thinking":{"_0":"想"}}}]}}}""")),
+        )
+        val patch = BlocksPatch.fromJson(
+            block("""{"append":[{"id":"a","text":"看"}],"tools":[{"id":"t","transcript":{"append":[{"id":"y","text":"好了"}]}}]}""")
+        )
+        val after = applyBlocks(blocks, patch)!!
+        assertEquals("先看看", blockText(after[0]))
+        assertEquals("想好了", blockThinking(blockTool(after[1])!!.transcript[0]))
+        // 手里没有那一块：打不上，去拿整条
+        assertNull(applyBlocks(blocks, BlocksPatch.fromJson(block("""{"append":[{"id":"没有","text":"看"}]}"""))))
+        assertNull(applyBlocks(blocks, BlocksPatch.fromJson(block("""{"append":[{"id":"t","text":"看"}]}"""))))
+    }
+
+    @Test
     fun `媒体源的缓存键稳定且互不相同`() {
         val attachment = MediaSource.Attachment(
             MediaAttachment("m1", "image", "2026/01/a.png", "a.png", "image/png", 10)

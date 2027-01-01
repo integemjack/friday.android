@@ -171,7 +171,7 @@ fun AssistantScreen(
                 !state.connected && timeline.isEmpty() -> Centered {
                     EmptyState(
                         icon = Icons.Filled.WifiOff,
-                        title = "连上远程 Friday 才有助手",
+                        title = "连上远程机器才有助手",
                         hint = "助手表跑在那台机器上：设置里登录 SChat、选一台连上，这里就能看到它在忙什么、也可以直接跟它说话。",
                     )
                 }
@@ -332,15 +332,18 @@ private fun UserRow(entry: JournalEntry) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            entry.text,
-            Modifier
-                .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
+        if (entry.text.isNotBlank() || entry.attachments.isEmpty()) {
+            Text(
+                entry.text,
+                Modifier
+                    .clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+        RemoteFilesView(entry.attachments)
         entry.source?.let {
             Text(
                 sourceLabel(it),
@@ -874,7 +877,7 @@ fun AssistantComposer(draft: ComposerDraft, onVideoCall: () -> Unit = {}) {
     val chosen = engines.firstOrNull { it.id == chosenID }
     val defaultEngine = engines.firstOrNull { it.id == state.defaultEngineID } ?: engines.firstOrNull()
     val shown = chosen ?: defaultEngine
-    val teamMode = normalizeTeamMode(state.defaultTeamMode)
+    val teamMode = normalizeTeamMode(state.defaultTeamMode, state.teamModes)
     val thinking = if (assistant?.config?.brainThinking == true) "high" else "off"
 
     fun change(what: String, block: suspend () -> Unit) {
@@ -1028,7 +1031,7 @@ fun AssistantComposer(draft: ComposerDraft, onVideoCall: () -> Unit = {}) {
                     value = teamLabel,
                     header = "任务模式（新开的会话）",
                     footnote = "改的是这台新对话的默认：助手新开的会话、你新建的会话都按它",
-                    choices = TEAM_MODES.map { MenuChoice(it.raw, it.title, it.detail, selected = it.raw == teamMode) },
+                    choices = teamModesOf(state.teamModes).map { MenuChoice(it.raw, it.title, it.detail, selected = it.raw == teamMode) },
                     onChoose = { mode -> change("任务模式") { model.client.setDefaultTeamMode(mode) } },
                 ),
                 ChoiceRow(

@@ -157,7 +157,7 @@ fun SessionsScreen(
             is ConnState.Disconnected -> DrawerHint(
                 icon = Icons.Filled.WifiOff,
                 title = "还没有连接远程机器",
-                hint = "到设置里登 SChat 账号、选那台远程 Friday，连上后这里列出它的全部会话。",
+                hint = "到设置里登 SChat 账号、选那台远程机器，连上后这里列出它的全部会话。",
                 action = "去设置",
                 onAction = onGoSettings,
             )

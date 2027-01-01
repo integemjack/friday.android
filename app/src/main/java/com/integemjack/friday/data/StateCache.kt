@@ -264,6 +264,8 @@ class StateCache(private val root: File) {
             opt("host", s.host)
             opt("defaultWorkingDirectory", s.defaultWorkingDirectory)
             put("features", JsonArray(s.features.map { JsonPrimitive(it) }))
+            opt("edith", s.edith)
+            s.teamModes?.let { modes -> put("teamModes", JsonArray(modes.map { JsonPrimitive(it) })) }
         }
 
         /** 助手状态：设置从服务端给的原始 JSON 出发，叠上本地改过的几项（乐观更新改的是解析后的字段） */

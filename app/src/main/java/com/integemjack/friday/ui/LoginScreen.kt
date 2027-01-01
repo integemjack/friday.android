@@ -144,7 +144,7 @@ fun LoginScreen(server: SavedServer, onChangeServer: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(28.dp))
-            Brand("登录 Friday", "用 SChat 账号登录，再选一台你自己的远程 Friday 连上")
+            Brand("登录 Friday", "用 SChat 账号登录，再选一台你自己的远程机器连上")
             Spacer(Modifier.height(14.dp))
             ServerChip(server, onClick = onChangeServer)
             Spacer(Modifier.height(24.dp))

@@ -102,10 +102,10 @@ fun BotPickerScreen(onPicked: () -> Unit, onBack: (() -> Unit)? = null) {
             }
         }
         Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("选一台远程 Friday", style = MaterialTheme.typography.headlineSmall)
+            Text("选一台远程机器", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(6.dp))
             Text(
-                "SChat 好友里的 Friday 机器人；点一台就连上它。" +
+                "SChat 好友里的机器人，一个就是一台装着 EDITH 或 Friday 的机器；点一台就连上它。" +
                     (if (schat.username.isNotBlank()) "（${schat.username}）" else ""),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -146,8 +146,8 @@ fun BotPickerScreen(onPicked: () -> Unit, onBack: (() -> Unit)? = null) {
                 }
                 else -> Hint(
                     icon = Icons.Filled.SmartToy,
-                    title = "SChat 好友里还没有 Friday 机器人",
-                    text = "在那台机器的 Friday 里打开 SChat 机器人（设置 › 助手 › 聊天工具），再在 SChat 里加它为好友，回来点刷新。",
+                    title = "SChat 好友里还没有机器人",
+                    text = "在那台机器的 EDITH 或 Friday 里接上 SChat 机器人（设置 › 助手 › 聊天工具），再在 SChat 里加它为好友，回来点刷新。",
                     action = "刷新" to ::refresh,
                 )
             }

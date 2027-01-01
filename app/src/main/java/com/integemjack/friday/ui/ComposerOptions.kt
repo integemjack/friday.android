@@ -57,11 +57,18 @@ val TEAM_MODES = listOf(
     TeamModeInfo("ultra", "工作流", "工作流", "先定制完整流程，子智能体并联 / 串联去做，做完验收、不合格打回重做"),
 )
 
-/** 2.11 以前的 delegatesOnly / delegatesWhenNeeded 按 delegatesHeavy 算；没有 = solo */
-fun normalizeTeamMode(raw: String?): String = when (raw) {
-    null, "" -> "solo"
-    "delegatesOnly", "delegatesWhenNeeded" -> "delegatesHeavy"
-    else -> raw
+/** 那台有的几种（EDITH 只有「需要时派」和「工作流」）；[offered] 是它 hello 里说的，没说 = 都有 */
+fun teamModesOf(offered: List<String>?): List<TeamModeInfo> =
+    TEAM_MODES.filter { offered.isNullOrEmpty() || it.raw in offered }.ifEmpty { TEAM_MODES }
+
+/** 2.11 以前的 delegatesOnly / delegatesWhenNeeded 按 delegatesHeavy 算；没有 = solo；那台没有的那种按「需要时派」 */
+fun normalizeTeamMode(raw: String?, offered: List<String>? = null): String {
+    val mode = when (raw) {
+        null, "" -> "solo"
+        "delegatesOnly", "delegatesWhenNeeded" -> "delegatesHeavy"
+        else -> raw
+    }
+    return if (TEAM_MODES.any { it.raw == mode } && teamModesOf(offered).none { it.raw == mode }) "delegatesHeavy" else mode
 }
 
 /** 服务端没给 thinkingLevels（旧版）时列全量 */

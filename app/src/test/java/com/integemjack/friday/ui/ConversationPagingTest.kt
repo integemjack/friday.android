@@ -147,6 +147,22 @@ class ConversationPagingTest {
     private fun texts(model: AppModel) = model.client.state.value.chat?.messages?.map { it.text }.orEmpty()
 
     @Test
+    fun `会话列表只来变了的几段`() {
+        val (model, _) = setUp(listOf("deltas"))
+        fun hear(text: String) = kotlinx.coroutines.runBlocking {
+            model.client.handleEvent("summaries", kotlinx.serialization.json.Json.parseToJsonElement(text) as JsonObject)
+            model.client.state.value.summaries.map { it.id to it.title }
+        }
+        fun one(id: String, title: String, at: Int) = """{"id":"$id","title":"$title","updatedAt":"2027-01-01T10:0$at:00Z"}"""
+        hear("""{"summaries":[${one("A", "甲", 3)},${one("B", "乙", 2)},${one("C", "丙", 1)}]}""")
+        // 乙又说了一句（排到最前）、丙删了、多了个丁
+        assertEquals(
+            listOf("B" to "乙二", "D" to "丁", "A" to "甲"),
+            hear("""{"partial":true,"ids":["B","D","A"],"summaries":[${one("B", "乙二", 5)},${one("D", "丁", 4)}]}"""),
+        )
+    }
+
+    @Test
     fun `服务端会分批：先要最后 50 条，往上翻再要，接在前面`() {
         val (model, fake) = setUp(listOf("conversationPaging"))
         val job = open(model)

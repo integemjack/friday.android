@@ -124,7 +124,7 @@ class WorkSignaling(
         )
         timer = timers.schedule(30_000) {
             if (!ended) {
-                finish(if (isCall) "助手 30 秒内没接（它的通话连上了吗？）" else "机器人 30 秒内没接受连接（它在线吗？装的是 2.43+ 吗？）")
+                finish(if (isCall) "助手 30 秒内没接（它的通话连上了吗？）" else "机器人 30 秒内没接受连接（那台机器开着、连着网吗？）")
             }
         }
     }
@@ -147,7 +147,7 @@ class WorkSignaling(
         val text = if (isCall) callRejectText(reason) else when (reason) {
             "user_rejected" -> "机器人拒绝了工作连接（不是主人账号？）"
             "not_friends" -> "还没和这个机器人成为好友（或对方还没通过好友请求）：先在 SChat 里加它，等它通过再连"
-            "error" -> "机器人那头没有工作服务（装的是 2.43+ 吗？）"
+            "error" -> "机器人那头接不了手机：那台的程序太旧，或者它的版本不带通话"
             else -> "机器人拒绝了连接（$reason）"
         }
         finish(text, permanent = reason in PERMANENT_REJECTS)
@@ -232,7 +232,7 @@ class WorkSignaling(
 
     /** 打给助手的通话被拒的原因（== 桌面端 CallService REJECT_TEXT，按助手的语境说） */
     private fun callRejectText(reason: String): String = when (reason) {
-        "offline" -> "助手现在接不了电话（那台 Friday 的助手没开、或者它的 SChat 通话没连上）"
+        "offline" -> "助手现在接不了电话（那台机器的助手没开、或者它的 SChat 通话没连上）"
         "busy" -> "助手正在另一通电话里"
         "bot_no_p2p" -> "这个机器人没开通话（那台的设置 › 助手 › 聊天工具 里打开「接我打来的电话」）"
         "not_friends" -> "还没和这个机器人成为好友"
